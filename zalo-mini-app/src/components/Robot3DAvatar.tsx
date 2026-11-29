@@ -2,6 +2,8 @@ import React, { useEffect, useRef } from "react";
 import * as THREE from "three";
 import { ThumbsDown, ThumbsUp, Volume2, VolumeX } from "lucide-react";
 
+export type RobotMood = "neutral" | "happy" | "sad";
+
 interface Robot3DAvatarProps {
   isSpeaking: boolean;
   isListening: boolean;
@@ -12,6 +14,7 @@ interface Robot3DAvatarProps {
   userSubtitle?: string;
   compact?: boolean;
   pointingRight?: boolean;
+  mood?: RobotMood;
   canReplay?: boolean;
   onReplayToggle?: () => void;
   traceId?: string | null;
@@ -82,6 +85,7 @@ function drawOledFace(
     isListening: boolean;
     isThinking: boolean;
     isSpeaking: boolean;
+    mood: RobotMood;
     timeSec: number;
   },
 ): void {
@@ -107,7 +111,51 @@ function drawOledFace(
     ctx.shadowColor = params.primaryHex;
     ctx.shadowBlur = 22;
 
-    if (params.isThinking) {
+    if (params.mood === "happy" && params.blinkAmount < 0.35) {
+      // Joyful glowing crescent eyes (^ ^) on Like
+      ctx.strokeStyle = "#34d399";
+      ctx.shadowColor = "#34d399";
+      ctx.lineWidth = 11;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.arc(cx, eyeY + 12, 28, Math.PI * 1.15, Math.PI * 1.85);
+      ctx.stroke();
+    } else if (params.mood === "sad") {
+      // Droopy sad eyes with inner slanted upper lid + tiny teardrop on Dislike
+      const sadColor = "#60a5fa";
+      ctx.shadowColor = sadColor;
+      const grad = ctx.createLinearGradient(cx, eyeY - openH / 2, cx, eyeY + openH / 2);
+      grad.addColorStop(0, "#bae6fd");
+      grad.addColorStop(0.5, sadColor);
+      grad.addColorStop(1, "#2563eb");
+      ctx.fillStyle = grad;
+      drawRoundedRect(ctx, cx - eyeW / 2, eyeY - openH * 0.38, eyeW, openH * 0.78, 24);
+      ctx.fill();
+
+      // Slanted sad eyelid mask cutting top inner corner
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = "#081020";
+      ctx.beginPath();
+      if (idx === 0) {
+        ctx.moveTo(cx - eyeW / 2 - 4, eyeY - openH * 0.5);
+        ctx.lineTo(cx + eyeW / 2 + 4, eyeY - openH * 0.5);
+        ctx.lineTo(cx - eyeW / 2 - 4, eyeY - openH * 0.02);
+      } else {
+        ctx.moveTo(cx - eyeW / 2 - 4, eyeY - openH * 0.5);
+        ctx.lineTo(cx + eyeW / 2 + 4, eyeY - openH * 0.5);
+        ctx.lineTo(cx + eyeW / 2 + 4, eyeY - openH * 0.02);
+      }
+      ctx.closePath();
+      ctx.fill();
+
+      // Small gleaming teardrop below outer corner
+      const tearX = idx === 0 ? cx - 22 : cx + 22;
+      const tearY = eyeY + openH * 0.48 + Math.sin(params.timeSec * 3.5) * 2;
+      ctx.fillStyle = "rgba(125, 211, 252, 0.9)";
+      ctx.beginPath();
+      ctx.arc(tearX, tearY, 5, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (params.isThinking) {
       const pulseW = eyeW * (0.85 + 0.15 * Math.sin(params.timeSec * 6 + idx * 1.4));
       ctx.fillStyle = params.primaryHex;
       drawRoundedRect(ctx, cx - pulseW / 2, eyeY - openH * 0.35, pulseW, openH * 0.7, 18);
@@ -139,8 +187,15 @@ function drawOledFace(
     ctx.restore();
   });
 
-  // Soft warm cheeks
-  const cheekAlpha = params.isSpeaking ? 0.22 + params.mouthOpen * 0.16 : 0.12;
+  // Soft warm cheeks (brighter when happy, muted when sad)
+  const cheekAlpha =
+    params.mood === "happy"
+      ? 0.36
+      : params.mood === "sad"
+        ? 0.04
+        : params.isSpeaking
+          ? 0.22 + params.mouthOpen * 0.16
+          : 0.12;
   [w * 0.5 - 156 + offsetX, w * 0.5 + 156 + offsetX].forEach((cx) => {
     const cg = ctx.createRadialGradient(cx, eyeY + 40, 2, cx, eyeY + 40, 26);
     cg.addColorStop(0, `rgba(255, 140, 0, ${cheekAlpha})`);
@@ -157,14 +212,27 @@ function drawOledFace(
 
   ctx.save();
   if (params.mouthOpen < 0.06) {
-    ctx.strokeStyle = params.isListening ? params.primaryHex : "#7dd3fc";
+    ctx.strokeStyle =
+      params.mood === "happy"
+        ? "#34d399"
+        : params.mood === "sad"
+          ? "#60a5fa"
+          : params.isListening
+            ? params.primaryHex
+            : "#7dd3fc";
     ctx.lineWidth = 6.5;
     ctx.lineCap = "round";
     ctx.shadowColor = params.primaryHex;
     ctx.shadowBlur = 14;
     ctx.beginPath();
-    ctx.moveTo(mouthX - 34, mouthY - 3);
-    ctx.quadraticCurveTo(mouthX, mouthY + 14, mouthX + 34, mouthY - 3);
+    if (params.mood === "sad") {
+      // Gentle frown when sad & not speaking
+      ctx.moveTo(mouthX - 28, mouthY + 8);
+      ctx.quadraticCurveTo(mouthX, mouthY - 8, mouthX + 28, mouthY + 8);
+    } else {
+      ctx.moveTo(mouthX - 34, mouthY - 3);
+      ctx.quadraticCurveTo(mouthX, mouthY + (params.mood === "happy" ? 18 : 14), mouthX + 34, mouthY - 3);
+    }
     ctx.stroke();
   } else {
     const mW = 54 + params.mouthOpen * 30;
@@ -215,6 +283,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
   userSubtitle,
   compact = false,
   pointingRight = false,
+  mood = "neutral",
   canReplay = false,
   onReplayToggle,
   traceId,
@@ -230,6 +299,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
     speakingLevel,
     micLevel,
     pointingRight,
+    mood,
   });
   stateRef.current = {
     isSpeaking,
@@ -238,6 +308,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
     speakingLevel,
     micLevel,
     pointingRight,
+    mood,
   };
 
   useEffect(() => {
@@ -601,6 +672,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
 
       // Smooth natural head pose
       const nod = st.isSpeaking ? Math.sin(t * 2.6) * 0.03 * (0.4 + smoothMouth * 0.6) : 0;
+      const moodPitch = st.mood === "sad" ? 0.1 : st.mood === "happy" ? -0.05 : 0;
       const tilt = st.isListening
         ? -0.05
         : shouldPoint
@@ -610,7 +682,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
             : 0;
       const headAlpha = shouldPoint ? 1 - Math.exp(-4.5 * dt) : 1 - Math.exp(-2.4 * dt);
       head.rotation.y += (smoothLookX * 0.22 + tilt - head.rotation.y) * headAlpha;
-      head.rotation.x += (smoothLookY * 0.14 + nod - head.rotation.x) * 0.08;
+      head.rotation.x += (smoothLookY * 0.14 + nod + moodPitch - head.rotation.x) * 0.08;
 
       // Smooth relaxed arm gestures
       const targetLeftShoulderZ = st.isSpeaking ? 0.06 + Math.sin(t * 2.0) * 0.04 : 0.03 + Math.sin(t * 1.4) * 0.015;
@@ -667,9 +739,13 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
 
       const primaryHex = st.isListening
         ? "#fb7185"
-        : st.isThinking
-          ? "#fbbf24"
-          : "#38bdf8";
+        : st.mood === "happy"
+          ? "#34d399"
+          : st.mood === "sad"
+            ? "#60a5fa"
+            : st.isThinking
+              ? "#fbbf24"
+              : "#38bdf8";
       const accentHex = st.isListening ? "#f43f5e" : "#ff8c00";
 
       if (faceCtx) {
@@ -683,6 +759,7 @@ export const Robot3DAvatar: React.FC<Robot3DAvatarProps> = ({
           isListening: st.isListening,
           isThinking: st.isThinking,
           isSpeaking: st.isSpeaking,
+          mood: st.mood,
           timeSec: t,
         });
         faceTex.needsUpdate = true;

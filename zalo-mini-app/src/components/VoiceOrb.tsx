@@ -91,6 +91,8 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
   const maxTimerRef = useRef<number | null>(null);
   const prevSpeakingRef = useRef<boolean>(false);
   const autoStartDoneRef = useRef<boolean>(false);
+  const abortedCaptureRef = useRef<boolean>(false);
+  const resumeTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     onListeningChange?.(recording);
@@ -126,6 +128,33 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
     setAudioLevel(0);
   }, [clearSpeechSilenceTimer]);
 
+  const abortAllCapture = useCallback(() => {
+    abortedCaptureRef.current = true;
+    clearSpeechSilenceTimer();
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      try {
+        recorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    cleanupMedia();
+    onLiveTranscriptChange?.("");
+    setRecording(false);
+  }, [cleanupMedia, clearSpeechSilenceTimer, onLiveTranscriptChange]);
+
   const stopAllCapture = useCallback(() => {
     clearSpeechSilenceTimer();
     if (recognitionRef.current) {
@@ -147,6 +176,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
         if (!silentOnBlocked) setMicError("Thiết bị không hỗ trợ ghi âm trình duyệt");
         return;
       }
+      abortedCaptureRef.current = false;
       try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -172,7 +202,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
         const blob = new Blob(chunksRef.current, { type });
         cleanupMedia();
         setRecording(false);
-        if (blob.size > 0 && speechDetected) {
+        if (!abortedCaptureRef.current && blob.size > 0 && speechDetected) {
           onAudioRecorded(blob, `voice.${ext}`);
         }
       };
@@ -253,7 +283,8 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
 
   const startListening = useCallback(
     (silentOnBlocked = false) => {
-      if (disabled || recording) return;
+      if (disabled || recording || isSpeaking) return;
+      abortedCaptureRef.current = false;
       setMicError(null);
       onLiveTranscriptChange?.("");
       clearSpeechSilenceTimer();
@@ -277,7 +308,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
 
       const commitTranscript = (text: string) => {
         const clean = text.trim();
-        if (!clean || sent) return;
+        if (!clean || sent || abortedCaptureRef.current) return;
         sent = true;
         clearSpeechSilenceTimer();
         setRecording(false);
@@ -350,7 +381,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
         recognitionRef.current = null;
         clearSpeechSilenceTimer();
         setAudioLevel(0);
-        if (fellBack) return;
+        if (fellBack || abortedCaptureRef.current) return;
         setRecording(false);
         if (!sent && latestTranscript) {
           commitTranscript(latestTranscript);
@@ -368,11 +399,19 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
   }, [
     clearSpeechSilenceTimer,
     disabled,
+    isSpeaking,
     recording,
     onLiveTranscriptChange,
     onTranscriptReady,
     startMediaRecorderWithVad,
   ]);
+
+  // Hard Echo Guard: never keep mic open while Robot is speaking or busy
+  useEffect(() => {
+    if (isSpeaking || disabled) {
+      abortAllCapture();
+    }
+  }, [isSpeaking, disabled, abortAllCapture]);
 
   // Auto-start listening when entering screen if welcome speech is not actively playing
   useEffect(() => {
@@ -390,17 +429,26 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
     return () => window.clearTimeout(timer);
   }, [handsFree, disabled, isSpeaking, recording, startListening]);
 
-  // Hands-free loop: automatically resume listening after assistant finishes speaking
+  // Hands-free loop: resume listening 700ms after assistant finishes speaking (cancels if speaking restarts)
   useEffect(() => {
     const wasSpeaking = prevSpeakingRef.current;
     prevSpeakingRef.current = isSpeaking;
-    if (handsFree && wasSpeaking && !isSpeaking && !disabled && !recording) {
-      const timer = window.setTimeout(() => {
-        startListening();
-      }, 350);
-      return () => window.clearTimeout(timer);
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+      resumeTimerRef.current = null;
     }
-    return undefined;
+    if (handsFree && wasSpeaking && !isSpeaking && !disabled && !recording) {
+      resumeTimerRef.current = window.setTimeout(() => {
+        resumeTimerRef.current = null;
+        startListening(true);
+      }, 700);
+    }
+    return () => {
+      if (resumeTimerRef.current !== null) {
+        window.clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
+    };
   }, [handsFree, isSpeaking, disabled, recording, startListening]);
 
   useEffect(() => {

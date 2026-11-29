@@ -3,7 +3,7 @@ import { Keyboard, LogOut, Send, Table2, X } from "lucide-react";
 import { HitlConfirmCard } from "../components/HitlConfirmCard";
 import { QrScannerBtn } from "../components/QrScannerBtn";
 import { RichCard } from "../components/RichCard";
-import { Robot3DAvatar } from "../components/Robot3DAvatar";
+import { Robot3DAvatar, type RobotMood } from "../components/Robot3DAvatar";
 import { VoiceOrb } from "../components/VoiceOrb";
 import {
   blobToBase64,
@@ -53,8 +53,12 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
   const [speakingLevel, setSpeakingLevel] = useState(0);
   const [handsFree, setHandsFree] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
+  const [robotMood, setRobotMood] = useState<RobotMood>("neutral");
 
   const playbackRafRef = useRef<number | null>(null);
+  const feedbackAudioCacheRef = useRef<Record<string, string>>({});
+  const moodTimerRef = useRef<number | null>(null);
+  const feedbackReqSeqRef = useRef<number>(0);
 
   const chatWsRef = useRef<WebSocket | null>(null);
   const pendingReqMsgMapRef = useRef<Map<string, ChatMessage>>(new Map());
@@ -147,13 +151,20 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
 
   const playVoiceResponse = useCallback(
     (audioUrl: string | null, fallbackText: string) => {
-      stopSpeaking();
+      stopMeterLoop();
+      const audio = getSharedAudio();
+      audio.pause();
+      audio.currentTime = 0;
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+
       if (!audioUrl) {
         speakWithBrowserFallback(fallbackText);
         return;
       }
 
-      const audio = getSharedAudio();
+      setIsSpeaking(true);
       ensurePlaybackAnalyser(audio);
       audio.muted = false;
       audio.src = getApiUrl(audioUrl);
@@ -174,7 +185,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
         speakWithBrowserFallback(fallbackText);
       });
     },
-    [speakWithBrowserFallback, startMeterLoop, stopMeterLoop, stopSpeaking],
+    [speakWithBrowserFallback, startMeterLoop, stopMeterLoop],
   );
 
   const applyAssistantReply = useCallback(
@@ -327,6 +338,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
       const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       pendingAudioUserPostedRef.current.add(reqId);
 
+      setRobotMood("neutral");
       setLatestUserText(activeQr ? `${text} [QR: ${activeQr}]` : text);
       setBusy(true);
 
@@ -432,8 +444,44 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
   const handleFeedback = async (fb: "thumbs_up" | "thumbs_down") => {
     const traceId = latestAssistantMsg.response?.trace_id;
     if (!traceId) return;
+    if (latestAssistantMsg.feedback === fb && isSpeaking) {
+      return;
+    }
+    unlockAudio();
+    const seq = ++feedbackReqSeqRef.current;
     setLatestAssistantMsg((prev) => ({ ...prev, feedback: fb }));
-    await sendFeedback(token, traceId, fb).catch(() => {});
+    setRobotMood(fb === "thumbs_up" ? "happy" : "sad");
+    if (moodTimerRef.current !== null) {
+      window.clearTimeout(moodTimerRef.current);
+    }
+    moodTimerRef.current = window.setTimeout(() => {
+      setRobotMood("neutral");
+      moodTimerRef.current = null;
+    }, 5500);
+    void sendFeedback(token, traceId, fb).catch(() => {});
+
+    const ackText =
+      fb === "thumbs_up"
+        ? "Cảm ơn bạn đã đánh giá tích cực! Tôi sẽ tiếp tục hỗ trợ bạn thật tốt."
+        : "Xin lỗi bạn vì câu trả lời chưa như ý. Tôi đã ghi nhận góp ý để cải thiện hơn ạ.";
+
+    const cachedSrc = feedbackAudioCacheRef.current[fb];
+    if (cachedSrc) {
+      playVoiceResponse(cachedSrc, ackText);
+      return;
+    }
+
+    const tts = await synthesizeTtsText(token, ackText).catch(() => ({
+      audio_url: null,
+      audio_base64: null,
+      tts_available: false,
+    }));
+    if (feedbackReqSeqRef.current !== seq) return;
+    const src = tts.audio_base64 ? `data:audio/mpeg;base64,${tts.audio_base64}` : tts.audio_url;
+    if (src) {
+      feedbackAudioCacheRef.current[fb] = src;
+    }
+    playVoiceResponse(src ?? null, ackText);
   };
 
   const hasCardData = Boolean(
@@ -514,6 +562,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
             userSubtitle={liveTranscript || latestUserText}
             compact={false}
             pointingRight={hasCardData}
+            mood={robotMood}
             canReplay={Boolean(latestAssistantMsg.response)}
             onReplayToggle={() => {
               unlockAudio();
