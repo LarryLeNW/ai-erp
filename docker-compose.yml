@@ -8,7 +8,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-erp_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-erp_admin_dev_pass}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./backend/app/db/seed_mock_erp.sql:/docker-entrypoint-initdb.d/01_seed_mock_erp.sql:ro
@@ -23,7 +23,7 @@ services:
     container_name: erp_qdrant
     restart: unless-stopped
     ports:
-      - "6333:6333"
+      - "127.0.0.1:6333:6333"
     volumes:
       - qdrant_data:/qdrant/storage
     healthcheck:
@@ -37,7 +37,7 @@ services:
     container_name: erp_redis
     restart: unless-stopped
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -61,7 +61,7 @@ services:
       REDIS_URL: ${REDIS_URL:-redis://redis:6379/0}
       QDRANT_URL: ${QDRANT_URL:-http://qdrant:6333}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     volumes:
       - model_cache:/root/.cache
     depends_on:

@@ -166,3 +166,41 @@ def test_postgres_rls_enforces_allowed_warehouses() -> None:
 
     admin_rows = execute_readonly_query(sql, allowed_warehouses=["WH-HCM", "WH-BD", "WH-DN"], user_role="ADMIN")
     assert [r["wh_code"] for r in admin_rows] == ["WH-BD", "WH-DN", "WH-HCM"]
+
+
+def test_zalo_token_verification_and_appsecret_proof(monkeypatch) -> None:
+    import asyncio
+    import hashlib
+    import hmac
+    from unittest.mock import AsyncMock, MagicMock, patch
+    from fastapi import HTTPException
+    from app.core import security
+
+    monkeypatch.setattr(security.get_settings(), "auth_verify_zalo_token", True)
+    monkeypatch.setattr(security.get_settings(), "zalo_app_secret", "test_secret_key")
+
+    # Missing access token must fail with 400 when AUTH_VERIFY_ZALO_TOKEN=true
+    try:
+        asyncio.run(security.resolve_zalo_user_id("zalo_dev_id", None))
+        raise AssertionError("Expected HTTPException when zalo_access_token is missing")
+    except HTTPException as exc:
+        assert exc.status_code == 400
+
+    # Valid access token calls graph.zalo.me with appsecret_proof
+    fake_resp = MagicMock()
+    fake_resp.status_code = 200
+    fake_resp.json.return_value = {"id": "zalo_real_999"}
+    fake_client = MagicMock()
+    fake_client.get = AsyncMock(return_value=fake_resp)
+    fake_ctx = MagicMock()
+    fake_ctx.__aenter__ = AsyncMock(return_value=fake_client)
+    fake_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    with patch("app.core.security.httpx.AsyncClient", return_value=fake_ctx):
+        resolved = asyncio.run(security.resolve_zalo_user_id(None, "zalo_tok_abc"))
+
+    assert resolved == "zalo_real_999"
+    call_kwargs = fake_client.get.call_args.kwargs
+    expected_proof = hmac.new(b"test_secret_key", b"zalo_tok_abc", hashlib.sha256).hexdigest()
+    assert call_kwargs["params"]["appsecret_proof"] == expected_proof
+    assert call_kwargs["headers"]["access_token"] == "zalo_tok_abc"

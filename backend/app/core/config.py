@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     jwt_expire_minutes: int = 720
     auth_verify_zalo_token: bool = False
     zalo_app_secret: str = ""
+    cors_origins: str = "*"
 
     # Speech & Print Server (Layer 2 & 3)
     whisper_model_size: str = "Systran/faster-whisper-base"
@@ -46,6 +47,13 @@ class Settings(BaseSettings):
     @property
     def fallback_models_list(self) -> list[str]:
         return [m.strip() for m in self.openrouter_fallback_models.split(",") if m.strip()]
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        raw = self.cors_origins.strip()
+        if not raw or raw == "*":
+            return ["*"]
+        return [o.strip() for o in raw.split(",") if o.strip()]
 
 
 @lru_cache

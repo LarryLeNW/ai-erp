@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { getUserID } from "zmp-sdk/apis";
+import { getAccessToken, getUserID } from "zmp-sdk/apis";
 import { Lock, ShieldCheck, UserCheck } from "lucide-react";
 import { linkErpAccount } from "../services/api";
 import { unlockSharedAudio } from "../services/audio";
@@ -11,6 +11,7 @@ interface AuthPageProps {
 
 export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
   const [zaloUserId, setZaloUserId] = useState<string>("zmp_sim_user_01");
+  const [zaloAccessToken, setZaloAccessToken] = useState<string>("");
   const [employeeCode, setEmployeeCode] = useState<string>("EMP002");
   const [password, setPassword] = useState<string>("Warehouse@123");
   const [loading, setLoading] = useState<boolean>(false);
@@ -20,9 +21,15 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
     let mounted = true;
     (async () => {
       try {
-        const uid = await getUserID({});
+        const [uid, accessToken] = await Promise.all([
+          getUserID({}).catch(() => ""),
+          getAccessToken({}).catch(() => ""),
+        ]);
         if (mounted && uid) {
           setZaloUserId(uid);
+        }
+        if (mounted && accessToken) {
+          setZaloAccessToken(accessToken);
         }
       } catch {
         // Browser / Simulator fallback when outside Zalo runtime
@@ -39,8 +46,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
     setError(null);
     setLoading(true);
     try {
+      let tokenToVerify = zaloAccessToken;
+      if (!tokenToVerify) {
+        tokenToVerify = await getAccessToken({}).catch(() => "");
+        if (tokenToVerify) {
+          setZaloAccessToken(tokenToVerify);
+        }
+      }
       const auth = await linkErpAccount({
         zalo_user_id: zaloUserId,
+        zalo_access_token: tokenToVerify || undefined,
         erp_employee_code: employeeCode.trim(),
         password,
       });

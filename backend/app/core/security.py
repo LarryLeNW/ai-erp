@@ -1,6 +1,8 @@
 """Layer 5: Zalo Mini App <-> ERP Identity Mapping, RBAC, and JWT Authentication."""
 
 from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 from typing import Any
 
 import bcrypt
@@ -47,10 +49,17 @@ async def resolve_zalo_user_id(zalo_user_id: str | None, zalo_access_token: str 
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="zalo_access_token is required when AUTH_VERIFY_ZALO_TOKEN is enabled",
             )
+        params: dict[str, str] = {"fields": "id"}
+        if settings.zalo_app_secret.strip():
+            params["appsecret_proof"] = hmac.new(
+                settings.zalo_app_secret.strip().encode("utf-8"),
+                zalo_access_token.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(
                 "https://graph.zalo.me/v2.0/me",
-                params={"fields": "id"},
+                params=params,
                 headers={"access_token": zalo_access_token},
             )
         if resp.status_code != 200:
