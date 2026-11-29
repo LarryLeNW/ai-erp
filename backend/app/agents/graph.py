@@ -1,5 +1,6 @@
 """Layer 4: LangGraph Orchestrator with Redis Session Memory & PII Masking."""
 
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from typing import Any, TypedDict
@@ -183,11 +184,17 @@ def _general_node(state: AgentState) -> AgentState:
         "hướng dẫn quy trình SOP hoặc chuẩn bị lệnh in tem mã vạch."
     )
 
+    vn_tz = timezone(timedelta(hours=7))
+    now_vn = datetime.now(vn_tz)
+    weekday_vi = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"][now_vn.weekday()]
+    now_label = f"{weekday_vi}, ngày {now_vn.strftime('%d/%m/%Y')}, {now_vn.strftime('%H:%M')} (giờ Việt Nam UTC+7)"
+
     chat_messages: list[dict[str, str]] = [
         {
             "role": "system",
             "content": (
                 f"Bạn là trợ lý Robot 3D thân thiện, thông minh đang trò chuyện trực tiếp bằng giọng nói với {user.full_name} ({user.role}).\n"
+                f"Thời gian thực tế hiện tại là: {now_label}.\n"
                 "Hãy trả lời tự nhiên, hữu ích và ngắn gọn (1-3 câu tiếng Việt, không dùng markdown hay ký tự đặc biệt) cho mọi câu hỏi giao tiếp hoặc kiến thức chung.\n"
                 "Tuyệt đối không bịa đặt số liệu tồn kho, sản xuất hay dữ liệu ERP nội bộ nếu không có kết quả truy vấn."
             ),
