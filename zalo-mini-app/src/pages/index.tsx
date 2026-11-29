@@ -1,24 +1,29 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { LogOut, Send, ThumbsDown, ThumbsUp, Volume2, VolumeX, X } from "lucide-react";
-import { AlertBanner } from "../components/AlertBanner";
+import { Keyboard, LogOut, Send, Table2, X } from "lucide-react";
 import { HitlConfirmCard } from "../components/HitlConfirmCard";
 import { QrScannerBtn } from "../components/QrScannerBtn";
 import { RichCard } from "../components/RichCard";
+import { Robot3DAvatar } from "../components/Robot3DAvatar";
 import { VoiceOrb } from "../components/VoiceOrb";
 import {
   blobToBase64,
   cancelHitlAction,
   confirmHitlAction,
-  connectAlertsWebSocket,
   connectChatWebSocket,
-  fetchActiveAlerts,
   getApiUrl,
   sendChatText,
   sendChatVoice,
   sendFeedback,
+  synthesizeTtsText,
   type WsChatEvent,
 } from "../services/api";
-import type { AlertItem, AssistantResponse, ChatMessage, UserContext } from "../types";
+import {
+  ensurePlaybackAnalyser,
+  getPlaybackAnalyser,
+  getSharedAudio,
+  unlockSharedAudio,
+} from "../services/audio";
+import type { AssistantResponse, ChatMessage, UserContext } from "../types";
 
 interface HomePageProps {
   token: string;
@@ -26,78 +31,93 @@ interface HomePageProps {
   onLogout: () => void;
 }
 
-const SILENT_WAV_DATA_URI =
-  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
-
 export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => {
   const [sessionId] = useState<string>(() => `sess_${Date.now()}`);
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: "welcome",
-      sender: "assistant",
-      text: `Xin chào ${user.full_name} (${user.role}). Chạm micro để nói chuyện trực tiếp với trợ lý.`,
-    },
-  ]);
-  const [inputText, setInputText] = useState("");
+  const [latestUserText, setLatestUserText] = useState<string>("");
   const [liveTranscript, setLiveTranscript] = useState("");
+  const [latestAssistantMsg, setLatestAssistantMsg] = useState<ChatMessage>({
+    id: "welcome",
+    sender: "assistant",
+    text: `Xin chào ${user.full_name}. Chạm micro bên dưới để nói chuyện trực tiếp với tôi.`,
+  });
+  const [activeCardMsg, setActiveCardMsg] = useState<ChatMessage | null>(null);
+  const [showDataPanel, setShowDataPanel] = useState(false);
+  const [showTextInput, setShowTextInput] = useState(false);
+
+  const [inputText, setInputText] = useState("");
   const [qrCode, setQrCode] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [micLevel, setMicLevel] = useState(0);
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [speakingLevel, setSpeakingLevel] = useState(0);
   const [handsFree, setHandsFree] = useState(true);
   const [wsConnected, setWsConnected] = useState(false);
-  const [alerts, setAlerts] = useState<AlertItem[]>([]);
 
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioUnlockedRef = useRef<boolean>(false);
+  const playbackRafRef = useRef<number | null>(null);
+
   const chatWsRef = useRef<WebSocket | null>(null);
-  const pendingReqMsgMapRef = useRef<Map<string, string>>(new Map());
+  const pendingReqMsgMapRef = useRef<Map<string, ChatMessage>>(new Map());
   const pendingAudioUserPostedRef = useRef<Set<string>>(new Set());
-  const bottomRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, liveTranscript]);
+  const stopMeterLoop = useCallback(() => {
+    if (playbackRafRef.current !== null) {
+      window.cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+    setSpeakingLevel(0);
+  }, []);
+
+  const startMeterLoop = useCallback(() => {
+    stopMeterLoop();
+    const analyser = getPlaybackAnalyser();
+    if (!analyser) return;
+    const data = new Uint8Array(analyser.fftSize);
+    const tick = () => {
+      analyser.getByteTimeDomainData(data);
+      let sumSq = 0;
+      for (let i = 0; i < data.length; i += 1) {
+        const norm = (data[i] - 128) / 128;
+        sumSq += norm * norm;
+      }
+      const rms = Math.sqrt(sumSq / data.length);
+      setSpeakingLevel(Math.min(1, rms * 4.2));
+      playbackRafRef.current = window.requestAnimationFrame(tick);
+    };
+    playbackRafRef.current = window.requestAnimationFrame(tick);
+  }, [stopMeterLoop]);
 
   const stopSpeaking = useCallback(() => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-      audioRef.current.currentTime = 0;
-    }
+    stopMeterLoop();
+    const audio = getSharedAudio();
+    audio.pause();
+    audio.currentTime = 0;
     if ("speechSynthesis" in window) {
       window.speechSynthesis.cancel();
     }
     setIsSpeaking(false);
-    setSpeakingMsgId(null);
-  }, []);
+  }, [stopMeterLoop]);
 
   const unlockAudio = useCallback(() => {
-    if (!audioRef.current) {
-      audioRef.current = new Audio();
-    }
-    if (!audioUnlockedRef.current) {
-      const audio = audioRef.current;
-      audio.src = SILENT_WAV_DATA_URI;
-      audio.muted = true;
-      void audio
-        .play()
-        .then(() => {
-          audio.pause();
-          audio.currentTime = 0;
-          audio.muted = false;
-          audioUnlockedRef.current = true;
-        })
-        .catch(() => {
-          audio.muted = false;
-        });
-    }
+    unlockSharedAudio();
   }, []);
 
+  useEffect(() => {
+    const handleFirstGesture = () => {
+      unlockAudio();
+    };
+    window.addEventListener("pointerdown", handleFirstGesture, { once: true });
+    window.addEventListener("keydown", handleFirstGesture, { once: true });
+    return () => {
+      window.removeEventListener("pointerdown", handleFirstGesture);
+      window.removeEventListener("keydown", handleFirstGesture);
+    };
+  }, [unlockAudio]);
+
   const speakWithBrowserFallback = useCallback(
-    (text: string, msgId?: string) => {
+    (text: string) => {
       if (!("speechSynthesis" in window) || !text.trim()) {
         setIsSpeaking(false);
-        setSpeakingMsgId(null);
         return;
       }
       window.speechSynthesis.cancel();
@@ -111,17 +131,14 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
       if (preferredVoice) {
         utter.voice = preferredVoice;
       }
-      utter.onstart = () => {
-        setIsSpeaking(true);
-        setSpeakingMsgId(msgId || null);
-      };
+      utter.onstart = () => setIsSpeaking(true);
       utter.onend = () => {
         setIsSpeaking(false);
-        setSpeakingMsgId(null);
+        setSpeakingLevel(0);
       };
       utter.onerror = () => {
         setIsSpeaking(false);
-        setSpeakingMsgId(null);
+        setSpeakingLevel(0);
       };
       window.speechSynthesis.speak(utter);
     },
@@ -129,80 +146,68 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
   );
 
   const playVoiceResponse = useCallback(
-    (audioUrl: string | null, fallbackText: string, msgId?: string) => {
+    (audioUrl: string | null, fallbackText: string) => {
       stopSpeaking();
       if (!audioUrl) {
-        speakWithBrowserFallback(fallbackText, msgId);
+        speakWithBrowserFallback(fallbackText);
         return;
       }
 
-      if (!audioRef.current) {
-        audioRef.current = new Audio();
-      }
-      const audio = audioRef.current;
+      const audio = getSharedAudio();
+      ensurePlaybackAnalyser(audio);
       audio.muted = false;
       audio.src = getApiUrl(audioUrl);
       audio.onplay = () => {
         setIsSpeaking(true);
-        setSpeakingMsgId(msgId || null);
+        startMeterLoop();
       };
       audio.onended = () => {
+        stopMeterLoop();
         setIsSpeaking(false);
-        setSpeakingMsgId(null);
       };
       audio.onerror = () => {
-        speakWithBrowserFallback(fallbackText, msgId);
+        stopMeterLoop();
+        speakWithBrowserFallback(fallbackText);
       };
       void audio.play().catch(() => {
-        speakWithBrowserFallback(fallbackText, msgId);
+        stopMeterLoop();
+        speakWithBrowserFallback(fallbackText);
       });
     },
-    [speakWithBrowserFallback, stopSpeaking],
+    [speakWithBrowserFallback, startMeterLoop, stopMeterLoop, stopSpeaking],
   );
 
-  const appendAssistantReply = useCallback(
+  const applyAssistantReply = useCallback(
     (resp: AssistantResponse, options?: { autoPlay?: boolean; reqId?: string }) => {
-      const msgId = `asst_${Date.now()}_${Math.random()}`;
+      const msg: ChatMessage = {
+        id: `asst_${Date.now()}_${Math.random()}`,
+        sender: "assistant",
+        text: resp.voice_summary || resp.text_detail,
+        response: resp,
+        hitlStatus: resp.ui_card_type === "HITL_PRINT_CONFIRM" ? "PENDING_CONFIRM" : undefined,
+        feedback: null,
+      };
       if (options?.reqId) {
-        pendingReqMsgMapRef.current.set(options.reqId, msgId);
+        pendingReqMsgMapRef.current.set(options.reqId, msg);
       }
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: msgId,
-          sender: "assistant",
-          text: resp.text_detail || resp.voice_summary,
-          response: resp,
-          hitlStatus: resp.ui_card_type === "HITL_PRINT_CONFIRM" ? "PENDING_CONFIRM" : undefined,
-          feedback: null,
-        },
-      ]);
+      setLatestAssistantMsg(msg);
+
+      if (resp.ui_card_type && resp.ui_card_type !== "NONE") {
+        setActiveCardMsg(msg);
+        setShowDataPanel(true);
+      } else {
+        setShowDataPanel(false);
+      }
+
       if (options?.autoPlay !== false && (resp.audio_url || resp.voice_summary)) {
-        playVoiceResponse(resp.audio_url, resp.voice_summary, msgId);
+        playVoiceResponse(resp.audio_url, resp.voice_summary);
       }
-      return msgId;
+      return msg;
     },
     [playVoiceResponse],
   );
 
-  // Alerts WebSocket
-  useEffect(() => {
-    void fetchActiveAlerts(token).then((initial) => {
-      if (initial.length > 0) setAlerts(initial);
-    });
-    const ws = connectAlertsWebSocket(token, (incoming) => {
-      setAlerts((prev) => {
-        const existingKeys = new Set(prev.map((a) => a.alert_key));
-        const fresh = incoming.filter((a) => !existingKeys.has(a.alert_key));
-        return [...fresh, ...prev];
-      });
-    });
-    return () => {
-      ws.close();
-    };
-  }, [token]);
-
-  // Persistent Realtime Chat WebSocket with auto-reconnect
+  // Persistent Realtime Chat WebSocket
   useEffect(() => {
     let closedByUser = false;
     let reconnectTimer: number | null = null;
@@ -212,17 +217,14 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
       if (evt.type === "transcript") {
         if (reqId && !pendingAudioUserPostedRef.current.has(reqId)) {
           pendingAudioUserPostedRef.current.add(reqId);
-          setMessages((prev) => [
-            ...prev,
-            { id: `usr_${Date.now()}`, sender: "user", text: evt.transcript },
-          ]);
+          setLatestUserText(evt.transcript);
         }
         return;
       }
 
       if (evt.type === "assistant_text") {
         setBusy(false);
-        appendAssistantReply(evt.response, { autoPlay: false, reqId });
+        applyAssistantReply(evt.response, { autoPlay: false, reqId });
         return;
       }
 
@@ -230,35 +232,32 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
         const inlineAudioSrc = evt.audio_base64
           ? `data:audio/mpeg;base64,${evt.audio_base64}`
           : evt.audio_url;
-        const targetMsgId = reqId ? pendingReqMsgMapRef.current.get(reqId) : undefined;
-        if (targetMsgId) {
+        const targetMsg = reqId ? pendingReqMsgMapRef.current.get(reqId) : undefined;
+        if (targetMsg && targetMsg.response) {
           pendingReqMsgMapRef.current.delete(reqId);
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === targetMsgId && m.response
-                ? {
-                    ...m,
-                    response: {
-                      ...m.response,
-                      audio_url: inlineAudioSrc ?? evt.audio_url,
-                      tts_available: evt.tts_available,
-                      trace_id: evt.trace_id ?? m.response.trace_id,
-                    },
-                  }
-                : m,
-            ),
-          );
+          const updated: ChatMessage = {
+            ...targetMsg,
+            response: {
+              ...targetMsg.response,
+              audio_url: inlineAudioSrc ?? evt.audio_url,
+              tts_available: evt.tts_available,
+              trace_id: evt.trace_id ?? targetMsg.response.trace_id,
+            },
+          };
+          setLatestAssistantMsg((prev) => (prev.id === updated.id ? updated : prev));
+          setActiveCardMsg((prev) => (prev && prev.id === updated.id ? updated : prev));
         }
-        playVoiceResponse(inlineAudioSrc ?? null, evt.voice_summary, targetMsgId);
+        playVoiceResponse(inlineAudioSrc ?? null, evt.voice_summary);
         return;
       }
 
       if (evt.type === "error") {
         setBusy(false);
-        setMessages((prev) => [
-          ...prev,
-          { id: `err_${Date.now()}`, sender: "assistant", text: evt.error },
-        ]);
+        setLatestAssistantMsg({
+          id: `err_${Date.now()}`,
+          sender: "assistant",
+          text: evt.error,
+        });
       }
     };
 
@@ -279,7 +278,44 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
       chatWsRef.current?.close();
       chatWsRef.current = null;
     };
-  }, [appendAssistantReply, playVoiceResponse, token]);
+  }, [applyAssistantReply, playVoiceResponse, token]);
+
+  // Speak welcome greeting immediately when entering HomePage after login
+  useEffect(() => {
+    let cancelled = false;
+    const greeting = `Xin chào ${user.full_name}. Tôi có thể giúp gì cho bạn?`;
+    setLatestAssistantMsg((prev) => ({
+      ...prev,
+      text: greeting,
+    }));
+    void synthesizeTtsText(token, greeting).then((res) => {
+      if (cancelled) return;
+      const src = res.audio_base64 ? `data:audio/mpeg;base64,${res.audio_base64}` : res.audio_url;
+      setLatestAssistantMsg((prev) => ({
+        ...prev,
+        text: greeting,
+        response: {
+          voice_summary: greeting,
+          text_detail: greeting,
+          ui_card_type: "NONE",
+          ui_card_data: null,
+          hitl_action_id: null,
+          audio_url: src ?? null,
+          tts_available: res.tts_available,
+        },
+      }));
+      playVoiceResponse(src ?? null, greeting);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [playVoiceResponse, token, user.full_name]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, [stopSpeaking]);
 
   const submitTextQuery = useCallback(
     async (rawText: string) => {
@@ -291,10 +327,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
       const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       pendingAudioUserPostedRef.current.add(reqId);
 
-      setMessages((prev) => [
-        ...prev,
-        { id: `usr_${Date.now()}`, sender: "user", text: activeQr ? `${text} [QR: ${activeQr}]` : text },
-      ]);
+      setLatestUserText(activeQr ? `${text} [QR: ${activeQr}]` : text);
       setBusy(true);
 
       const ws = chatWsRef.current;
@@ -314,21 +347,18 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
 
       try {
         const resp = await sendChatText(token, text, sessionId, activeQr);
-        appendAssistantReply(resp);
+        applyAssistantReply(resp);
       } catch (err) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err_${Date.now()}`,
-            sender: "assistant",
-            text: err instanceof Error ? err.message : "Đã xảy ra lỗi khi gọi trợ lý.",
-          },
-        ]);
+        setLatestAssistantMsg({
+          id: `err_${Date.now()}`,
+          sender: "assistant",
+          text: err instanceof Error ? err.message : "Đã xảy ra lỗi khi gọi trợ lý.",
+        });
       } finally {
         setBusy(false);
       }
     },
-    [appendAssistantReply, busy, qrCode, sessionId, token],
+    [applyAssistantReply, busy, qrCode, sessionId, token],
   );
 
   const handleSendText = async (e?: React.FormEvent) => {
@@ -337,6 +367,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
     const text = inputText.trim();
     if (!text || busy) return;
     setInputText("");
+    setShowTextInput(false);
     await submitTextQuery(text);
   };
 
@@ -371,57 +402,57 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
 
       try {
         const result = await sendChatVoice(token, blob, filename, sessionId, activeQr);
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `usr_${Date.now()}`,
-            sender: "user",
-            text: activeQr ? `${result.transcript} [QR: ${activeQr}]` : result.transcript,
-          },
-        ]);
-        appendAssistantReply(result.response);
+        setLatestUserText(activeQr ? `${result.transcript} [QR: ${activeQr}]` : result.transcript);
+        applyAssistantReply(result.response);
       } catch (err) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `err_${Date.now()}`,
-            sender: "assistant",
-            text: err instanceof Error ? err.message : "Lỗi xử lý giọng nói.",
-          },
-        ]);
+        setLatestAssistantMsg({
+          id: `err_${Date.now()}`,
+          sender: "assistant",
+          text: err instanceof Error ? err.message : "Lỗi xử lý giọng nói.",
+        });
       } finally {
         setBusy(false);
       }
     },
-    [appendAssistantReply, busy, qrCode, sessionId, token],
+    [applyAssistantReply, busy, qrCode, sessionId, token],
   );
 
   const handleConfirmHitl = async (msgId: string, actionId: string) => {
     await confirmHitlAction(token, actionId);
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msgId ? { ...m, hitlStatus: "PRINTED" } : m)),
-    );
+    setActiveCardMsg((prev) => (prev && prev.id === msgId ? { ...prev, hitlStatus: "PRINTED" } : prev));
   };
 
   const handleCancelHitl = async (msgId: string, actionId: string) => {
     await cancelHitlAction(token, actionId);
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msgId ? { ...m, hitlStatus: "CANCELLED" } : m)),
+    setActiveCardMsg((prev) =>
+      prev && prev.id === msgId ? { ...prev, hitlStatus: "CANCELLED" } : prev,
     );
   };
 
-  const handleFeedback = async (msgId: string, traceId: string, fb: "thumbs_up" | "thumbs_down") => {
-    setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, feedback: fb } : m)));
+  const handleFeedback = async (fb: "thumbs_up" | "thumbs_down") => {
+    const traceId = latestAssistantMsg.response?.trace_id;
+    if (!traceId) return;
+    setLatestAssistantMsg((prev) => ({ ...prev, feedback: fb }));
     await sendFeedback(token, traceId, fb).catch(() => {});
   };
 
+  const hasCardData = Boolean(
+    showDataPanel &&
+      activeCardMsg?.response &&
+      activeCardMsg.response.ui_card_type !== "NONE",
+  );
+
+  const bubbleText = busy
+    ? "Đang suy nghĩ câu trả lời..."
+    : latestAssistantMsg.response?.voice_summary || latestAssistantMsg.text;
+
   return (
-    <div className="h-screen flex flex-col bg-slate-950 text-slate-100">
+    <div className="h-screen flex flex-col bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-100">
       {/* Header */}
-      <header className="px-4 py-3 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between">
+      <header className="px-4 py-3 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
         <div>
           <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-white">ERP Voice Assistant</span>
+            <span className="text-sm font-semibold text-white">ERP 3D Voice Assistant</span>
             <span
               className={`inline-block w-2 h-2 rounded-full ${
                 wsConnected ? "bg-emerald-400" : "bg-amber-400"
@@ -433,137 +464,112 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
             {user.employee_code} • {user.role} • Kho: {user.allowed_warehouses.join(", ")}
           </div>
         </div>
-        <button
-          type="button"
-          onClick={onLogout}
-          className="p-2 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
-          title="Đăng xuất"
-        >
-          <LogOut className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1.5">
+          {activeCardMsg?.response && activeCardMsg.response.ui_card_type !== "NONE" && !showDataPanel && (
+            <button
+              type="button"
+              onClick={() => setShowDataPanel(true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 border border-sky-400/40 text-xs text-sky-300 hover:bg-sky-500/30"
+              title="Mở lại bảng dữ liệu gần nhất"
+            >
+              <Table2 className="w-3.5 h-3.5" /> Dữ liệu
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onLogout}
+            className="p-2 rounded-lg hover:bg-slate-800 text-slate-400 hover:text-white"
+            title="Đăng xuất"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
-      {/* Realtime In-App Alert Banner (replaces paid Zalo OA) */}
-      <AlertBanner
-        alerts={alerts}
-        onDismiss={(key) => setAlerts((prev) => prev.filter((a) => a.alert_key !== key))}
-      />
+      {/* Main Stage: 3D Robot centered by default; splits Left (Robot) + Right (Data Table/Card) when data is returned */}
+      <main
+        className={`flex-1 overflow-y-auto px-4 py-3 flex flex-col items-center justify-center gap-4 ${
+          hasCardData ? "md:flex-row md:items-stretch md:justify-center md:gap-5" : ""
+        }`}
+      >
+        <div
+          className={`flex flex-col items-center justify-center transition-all duration-300 ${
+            hasCardData ? "w-full md:w-[360px] lg:w-[400px] shrink-0" : "w-full max-w-md"
+          }`}
+        >
+          <Robot3DAvatar
+            isSpeaking={isSpeaking}
+            isListening={isListening}
+            isThinking={busy}
+            speakingLevel={speakingLevel}
+            micLevel={micLevel}
+            speechText={bubbleText}
+            userSubtitle={liveTranscript || latestUserText}
+            compact={false}
+            canReplay={Boolean(latestAssistantMsg.response)}
+            onReplayToggle={() => {
+              unlockAudio();
+              if (isSpeaking) {
+                stopSpeaking();
+              } else if (latestAssistantMsg.response) {
+                playVoiceResponse(
+                  latestAssistantMsg.response.audio_url,
+                  latestAssistantMsg.response.voice_summary || latestAssistantMsg.text,
+                );
+              }
+            }}
+            traceId={latestAssistantMsg.response?.trace_id}
+            feedback={latestAssistantMsg.feedback}
+            onFeedback={(fb) => void handleFeedback(fb)}
+          />
+        </div>
 
-      {/* Chat Stream */}
-      <main className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3">
-        {messages.map((msg) => {
-          const isMsgSpeaking = speakingMsgId === msg.id && isSpeaking;
-          return (
-            <div
-              key={msg.id}
-              className={`flex ${msg.sender === "user" ? "justify-end" : "justify-start"}`}
-            >
-              <div
-                className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-sm ${
-                  msg.sender === "user"
-                    ? "bg-sky-600 text-white rounded-br-sm"
-                    : "bg-slate-900 border border-slate-800 text-slate-100 rounded-bl-sm"
-                }`}
+        {hasCardData && activeCardMsg?.response && (
+          <section className="w-full md:flex-1 md:min-w-0 md:max-w-3xl rounded-2xl bg-slate-900/95 border border-slate-700/80 p-4 shadow-2xl flex flex-col md:max-h-full overflow-hidden">
+            <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-800 shrink-0">
+              <span className="text-xs font-semibold uppercase tracking-wider text-sky-300">
+                Dữ liệu chi tiết ({activeCardMsg.response.ui_card_type})
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDataPanel(false)}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-xs text-slate-400 hover:bg-slate-800 hover:text-white"
               >
-                <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+                <X className="w-3.5 h-3.5" /> Đóng bảng
+              </button>
+            </div>
 
-                {msg.response && (
-                  <>
-                    <RichCard
-                      cardType={msg.response.ui_card_type}
-                      cardData={msg.response.ui_card_data}
-                    />
-                    {msg.response.ui_card_type === "HITL_PRINT_CONFIRM" &&
-                      msg.response.hitl_action_id && (
-                        <HitlConfirmCard
-                          hitlActionId={msg.response.hitl_action_id}
-                          cardData={msg.response.ui_card_data}
-                          status={msg.hitlStatus || "PENDING_CONFIRM"}
-                          onConfirm={(aid) => handleConfirmHitl(msg.id, aid)}
-                          onCancel={(aid) => handleCancelHitl(msg.id, aid)}
-                        />
-                      )}
-                    <div className="flex items-center justify-between gap-2 mt-2 pt-1.5 border-t border-slate-800/80 text-slate-400">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          unlockAudio();
-                          if (isMsgSpeaking) {
-                            stopSpeaking();
-                          } else {
-                            playVoiceResponse(
-                              msg.response!.audio_url,
-                              msg.response!.voice_summary || msg.text,
-                              msg.id,
-                            );
-                          }
-                        }}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] hover:bg-slate-800 ${
-                          isMsgSpeaking ? "text-sky-400" : "text-slate-300"
-                        }`}
-                      >
-                        {isMsgSpeaking ? (
-                          <>
-                            <VolumeX className="w-3.5 h-3.5" /> Dừng đọc
-                          </>
-                        ) : (
-                          <>
-                            <Volume2 className="w-3.5 h-3.5" /> Nghe lại
-                          </>
-                        )}
-                      </button>
+            <div className="overflow-y-auto pr-1 space-y-2">
+              {!activeCardMsg.response.ui_card_data && activeCardMsg.response.text_detail && (
+                <div className="text-xs text-slate-300 whitespace-pre-wrap leading-relaxed">
+                  {activeCardMsg.response.text_detail}
+                </div>
+              )}
 
-                      {msg.response.trace_id && (
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[10px]">Đánh giá:</span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleFeedback(msg.id, msg.response!.trace_id!, "thumbs_up")
-                            }
-                            className={`p-1 rounded hover:bg-slate-800 ${
-                              msg.feedback === "thumbs_up" ? "text-emerald-400" : ""
-                            }`}
-                          >
-                            <ThumbsUp className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleFeedback(msg.id, msg.response!.trace_id!, "thumbs_down")
-                            }
-                            className={`p-1 rounded hover:bg-slate-800 ${
-                              msg.feedback === "thumbs_down" ? "text-rose-400" : ""
-                            }`}
-                          >
-                            <ThumbsDown className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </>
+              <RichCard
+                cardType={activeCardMsg.response.ui_card_type}
+                cardData={activeCardMsg.response.ui_card_data}
+              />
+
+              {activeCardMsg.response.ui_card_type === "HITL_PRINT_CONFIRM" &&
+                activeCardMsg.response.hitl_action_id && (
+                  <HitlConfirmCard
+                    hitlActionId={activeCardMsg.response.hitl_action_id}
+                    cardData={activeCardMsg.response.ui_card_data}
+                    status={activeCardMsg.hitlStatus || "PENDING_CONFIRM"}
+                    onConfirm={(aid) => handleConfirmHitl(activeCardMsg.id, aid)}
+                    onCancel={(aid) => handleCancelHitl(activeCardMsg.id, aid)}
+                  />
                 )}
-              </div>
             </div>
-          );
-        })}
-        {liveTranscript && (
-          <div className="flex justify-end">
-            <div className="max-w-[85%] rounded-2xl px-3.5 py-2 text-sm bg-sky-900/60 border border-sky-500/40 text-sky-100 italic">
-              {liveTranscript}...
-            </div>
-          </div>
+          </section>
         )}
-        {busy && (
-          <div className="text-xs text-slate-400 animate-pulse px-2">Trợ lý đang xử lý...</div>
-        )}
-        <div ref={bottomRef} />
       </main>
 
-      {/* Bottom Voice Orb & Text/QR Input Bar */}
-      <footer className="border-t border-slate-800 bg-slate-900/95 px-3 pt-2.5 pb-4 space-y-2.5">
+      {/* Bottom Voice Orb & Collapsible Text/QR Input Bar */}
+      <footer className="border-t border-slate-800/80 bg-slate-900/90 px-3 pt-2 pb-3 space-y-2">
         {qrCode && (
-          <div className="flex items-center justify-between bg-sky-950/70 border border-sky-700/50 rounded-lg px-3 py-1.5 text-xs text-sky-200">
+          <div className="max-w-xl mx-auto flex items-center justify-between bg-sky-950/70 border border-sky-700/50 rounded-lg px-3 py-1.5 text-xs text-sky-200">
             <span>Đã quét QR: <strong>{qrCode}</strong></span>
             <button type="button" onClick={() => setQrCode(null)}>
               <X className="w-3.5 h-3.5" />
@@ -571,25 +577,40 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
           </div>
         )}
 
-        <form onSubmit={(e) => void handleSendText(e)} className="flex items-center gap-2">
-          <QrScannerBtn onScanned={(code) => setQrCode(code)} disabled={busy} />
-          <input
-            type="text"
-            value={inputText}
-            onChange={(e) => setInputText(e.target.value)}
-            placeholder="Hỏi tồn kho, quy trình SOP hoặc lệnh in tem..."
-            className="flex-1 rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-sky-500"
-          />
-          <button
-            type="submit"
-            disabled={busy || !inputText.trim()}
-            className="p-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950"
+        {showTextInput && (
+          <form
+            onSubmit={(e) => void handleSendText(e)}
+            className="max-w-xl mx-auto flex items-center gap-2"
           >
-            <Send className="w-5 h-5" />
-          </button>
-        </form>
+            <input
+              type="text"
+              autoFocus
+              value={inputText}
+              onChange={(e) => setInputText(e.target.value)}
+              placeholder="Hỏi tồn kho, quy trình SOP hoặc lệnh in tem..."
+              className="flex-1 rounded-xl bg-slate-950 border border-slate-700 px-3.5 py-2 text-sm text-white focus:outline-none focus:border-sky-500"
+            />
+            <button
+              type="submit"
+              disabled={busy || !inputText.trim()}
+              className="p-2 rounded-xl bg-sky-500 hover:bg-sky-400 disabled:opacity-40 text-slate-950"
+              title="Gửi"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowTextInput(false)}
+              className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
+              title="Ẩn khung nhập chữ"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </form>
+        )}
 
-        <div className="flex justify-center pt-1">
+        <div className="max-w-xl mx-auto flex items-center justify-center gap-5">
+          <QrScannerBtn onScanned={(code) => setQrCode(code)} disabled={busy} />
           <VoiceOrb
             isSpeaking={isSpeaking}
             disabled={busy}
@@ -597,10 +618,25 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
             onToggleHandsFree={() => setHandsFree((prev) => !prev)}
             onUserInteraction={unlockAudio}
             onInterruptSpeaking={stopSpeaking}
+            onListeningChange={setIsListening}
+            onMicLevelChange={setMicLevel}
             onLiveTranscriptChange={setLiveTranscript}
             onTranscriptReady={(text) => void submitTextQuery(text)}
             onAudioRecorded={(blob, name) => void handleVoiceAudio(blob, name)}
           />
+          <button
+            type="button"
+            onClick={() => setShowTextInput((prev) => !prev)}
+            disabled={busy}
+            title={showTextInput ? "Ẩn bàn phím nhập chữ" : "Nhập câu hỏi bằng chữ"}
+            className={`p-2.5 rounded-xl border transition disabled:opacity-50 ${
+              showTextInput
+                ? "bg-sky-500/20 border-sky-400/60 text-sky-300"
+                : "bg-slate-800 hover:bg-slate-700 border-slate-700 text-slate-200"
+            }`}
+          >
+            <Keyboard className="w-5 h-5" />
+          </button>
         </div>
       </footer>
     </div>

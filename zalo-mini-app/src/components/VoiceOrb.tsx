@@ -45,14 +45,15 @@ interface VoiceOrbProps {
   onToggleHandsFree: () => void;
   onUserInteraction: () => void;
   onInterruptSpeaking: () => void;
+  onListeningChange?: (listening: boolean) => void;
+  onMicLevelChange?: (level: number) => void;
   onLiveTranscriptChange?: (text: string) => void;
   onTranscriptReady: (text: string) => void;
   onAudioRecorded: (blob: Blob, filename: string) => void;
 }
 
-const VAD_SPEECH_RMS = 0.025;
-const VAD_SILENCE_RMS = 0.018;
-const VAD_SILENCE_MS = 1100;
+const SPEECH_SILENCE_AUTO_SEND_MS = 1100;
+const VAD_SILENCE_MS = 950;
 const MAX_RECORD_MS = 15000;
 
 function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
@@ -70,6 +71,8 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
   onToggleHandsFree,
   onUserInteraction,
   onInterruptSpeaking,
+  onListeningChange,
+  onMicLevelChange,
   onLiveTranscriptChange,
   onTranscriptReady,
   onAudioRecorded,
@@ -80,14 +83,32 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
 
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const speechSilenceTimerRef = useRef<number | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const vadTimerRef = useRef<number | null>(null);
   const maxTimerRef = useRef<number | null>(null);
   const prevSpeakingRef = useRef<boolean>(false);
+  const autoStartDoneRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    onListeningChange?.(recording);
+  }, [recording, onListeningChange]);
+
+  useEffect(() => {
+    onMicLevelChange?.(audioLevel);
+  }, [audioLevel, onMicLevelChange]);
+
+  const clearSpeechSilenceTimer = useCallback(() => {
+    if (speechSilenceTimerRef.current !== null) {
+      window.clearTimeout(speechSilenceTimerRef.current);
+      speechSilenceTimerRef.current = null;
+    }
+  }, []);
 
   const cleanupMedia = useCallback(() => {
+    clearSpeechSilenceTimer();
     if (vadTimerRef.current !== null) {
       window.clearInterval(vadTimerRef.current);
       vadTimerRef.current = null;
@@ -103,9 +124,10 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       audioCtxRef.current = null;
     }
     setAudioLevel(0);
-  }, []);
+  }, [clearSpeechSilenceTimer]);
 
   const stopAllCapture = useCallback(() => {
+    clearSpeechSilenceTimer();
     if (recognitionRef.current) {
       try {
         recognitionRef.current.stop();
@@ -117,14 +139,15 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       recorderRef.current.stop();
     }
     setRecording(false);
-  }, []);
+  }, [clearSpeechSilenceTimer]);
 
-  const startMediaRecorderWithVad = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setMicError("Thiết bị không hỗ trợ ghi âm trình duyệt");
-      return;
-    }
-    try {
+  const startMediaRecorderWithVad = useCallback(
+    async (silentOnBlocked = false) => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (!silentOnBlocked) setMicError("Thiết bị không hỗ trợ ghi âm trình duyệt");
+        return;
+      }
+      try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
           echoCancellation: true,
@@ -137,6 +160,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       const mimeType = MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "";
       const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
       chunksRef.current = [];
+      let speechDetected = false;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data.size > 0) chunksRef.current.push(ev.data);
@@ -148,12 +172,12 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
         const blob = new Blob(chunksRef.current, { type });
         cleanupMedia();
         setRecording(false);
-        if (blob.size > 0) {
+        if (blob.size > 0 && speechDetected) {
           onAudioRecorded(blob, `voice.${ext}`);
         }
       };
 
-      // Real-time Web Audio AnalyserNode for Siri wave scaling + Auto-VAD silence detection
+      // Adaptive noise-floor Auto-VAD: calibrates ambient noise in first 300ms, then auto-sends on 950ms silence
       const AudioCtx =
         window.AudioContext ||
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -166,7 +190,9 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
         source.connect(analyser);
         const data = new Uint8Array(analyser.fftSize);
 
-        let speechStarted = false;
+        let noiseSamples = 0;
+        let noiseSum = 0;
+        let noiseFloor = 0.01;
         let lastSoundAt = Date.now();
         const startedAt = Date.now();
 
@@ -178,17 +204,28 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
             sumSq += norm * norm;
           }
           const rms = Math.sqrt(sumSq / data.length);
-          setAudioLevel(Math.min(1, rms * 6));
-
           const now = Date.now();
-          if (rms >= VAD_SPEECH_RMS) {
-            speechStarted = true;
+
+          if (noiseSamples < 5) {
+            noiseSamples += 1;
+            noiseSum += rms;
+            noiseFloor = Math.max(0.006, noiseSum / noiseSamples);
+          } else if (!speechDetected) {
+            noiseFloor = noiseFloor * 0.9 + rms * 0.1;
+          }
+
+          const speechThreshold = Math.max(0.015, noiseFloor * 2.1);
+          const silenceThreshold = Math.max(0.01, noiseFloor * 1.45);
+          setAudioLevel(Math.min(1, Math.max(0, (rms - noiseFloor) * 8)));
+
+          if (rms >= speechThreshold) {
+            speechDetected = true;
             lastSoundAt = now;
-          } else if (speechStarted && rms <= VAD_SILENCE_RMS && now - lastSoundAt >= VAD_SILENCE_MS) {
+          } else if (speechDetected && rms <= silenceThreshold && now - lastSoundAt >= VAD_SILENCE_MS) {
             if (recorder.state !== "inactive") {
               recorder.stop();
             }
-          } else if (!speechStarted && now - startedAt >= 6000) {
+          } else if (!speechDetected && now - startedAt >= 6500) {
             if (recorder.state !== "inactive") {
               recorder.stop();
             }
@@ -197,6 +234,7 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       }
 
       maxTimerRef.current = window.setTimeout(() => {
+        speechDetected = true;
         if (recorder.state !== "inactive") {
           recorder.stop();
         }
@@ -207,31 +245,51 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       setRecording(true);
     } catch {
       cleanupMedia();
-      setMicError("Không thể truy cập micro. Hãy cấp quyền hoặc nhập văn bản.");
+      if (!silentOnBlocked) {
+        setMicError("Không thể truy cập micro. Hãy cấp quyền hoặc nhập văn bản.");
+      }
     }
   }, [cleanupMedia, onAudioRecorded]);
 
-  const startListening = useCallback(() => {
-    if (disabled || recording) return;
-    setMicError(null);
-    onLiveTranscriptChange?.("");
+  const startListening = useCallback(
+    (silentOnBlocked = false) => {
+      if (disabled || recording) return;
+      setMicError(null);
+      onLiveTranscriptChange?.("");
+      clearSpeechSilenceTimer();
 
-    const SpeechCtor = getSpeechRecognitionCtor();
-    if (!SpeechCtor) {
-      void startMediaRecorderWithVad();
-      return;
-    }
+      const SpeechCtor = getSpeechRecognitionCtor();
+      if (!SpeechCtor) {
+        void startMediaRecorderWithVad(silentOnBlocked);
+        return;
+      }
 
     try {
       const rec = new SpeechCtor();
       rec.lang = "vi-VN";
       rec.interimResults = true;
-      rec.continuous = false;
+      rec.continuous = true;
       rec.maxAlternatives = 1;
 
       let sent = false;
       let latestTranscript = "";
       let fellBack = false;
+
+      const commitTranscript = (text: string) => {
+        const clean = text.trim();
+        if (!clean || sent) return;
+        sent = true;
+        clearSpeechSilenceTimer();
+        setRecording(false);
+        setAudioLevel(0);
+        onLiveTranscriptChange?.("");
+        try {
+          rec.stop();
+        } catch {
+          // ignore
+        }
+        onTranscriptReady(clean);
+      };
 
       rec.onresult = (ev) => {
         let interim = "";
@@ -244,45 +302,58 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
             interim += text;
           }
         }
-        latestTranscript = (finalText || interim).trim();
+        latestTranscript = `${finalText} ${interim}`.trim();
         onLiveTranscriptChange?.(latestTranscript);
-        if (finalText.trim() && !sent) {
-          sent = true;
-          setRecording(false);
-          onLiveTranscriptChange?.("");
-          onTranscriptReady(finalText.trim());
+        setAudioLevel(latestTranscript ? 0.55 : 0.15);
+
+        if (finalText.trim() && !interim.trim()) {
+          commitTranscript(finalText);
+          return;
+        }
+
+        // Auto-commit as soon as user pauses speaking for 1.1s (no second button tap needed)
+        clearSpeechSilenceTimer();
+        if (latestTranscript) {
+          speechSilenceTimerRef.current = window.setTimeout(() => {
+            commitTranscript(latestTranscript);
+          }, SPEECH_SILENCE_AUTO_SEND_MS);
         }
       };
 
       rec.onerror = (ev) => {
-        if (ev.error === "aborted") {
+        clearSpeechSilenceTimer();
+        if (ev.error === "aborted" || ev.error === "no-speech") {
           setRecording(false);
+          setAudioLevel(0);
           onLiveTranscriptChange?.("");
           return;
         }
         if (ev.error === "not-allowed") {
-          setMicError("Micro chưa được cấp quyền.");
+          if (!silentOnBlocked) {
+            setMicError("Micro chưa được cấp quyền.");
+          }
           setRecording(false);
+          setAudioLevel(0);
           onLiveTranscriptChange?.("");
           return;
         }
-        // If browser SpeechRecognition service fails (e.g. offline/WebView), fall back to MediaRecorder + server Whisper
         if (!sent && !fellBack) {
           fellBack = true;
           setRecording(false);
+          setAudioLevel(0);
           onLiveTranscriptChange?.("");
-          void startMediaRecorderWithVad();
+          void startMediaRecorderWithVad(silentOnBlocked);
         }
       };
 
       rec.onend = () => {
         recognitionRef.current = null;
+        clearSpeechSilenceTimer();
+        setAudioLevel(0);
         if (fellBack) return;
         setRecording(false);
         if (!sent && latestTranscript) {
-          sent = true;
-          onLiveTranscriptChange?.("");
-          onTranscriptReady(latestTranscript);
+          commitTranscript(latestTranscript);
         } else {
           onLiveTranscriptChange?.("");
         }
@@ -292,9 +363,32 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       rec.start();
       setRecording(true);
     } catch {
-      void startMediaRecorderWithVad();
+      void startMediaRecorderWithVad(silentOnBlocked);
     }
-  }, [disabled, recording, onLiveTranscriptChange, onTranscriptReady, startMediaRecorderWithVad]);
+  }, [
+    clearSpeechSilenceTimer,
+    disabled,
+    recording,
+    onLiveTranscriptChange,
+    onTranscriptReady,
+    startMediaRecorderWithVad,
+  ]);
+
+  // Auto-start listening when entering screen if welcome speech is not actively playing
+  useEffect(() => {
+    if (autoStartDoneRef.current) return undefined;
+    if (isSpeaking) {
+      autoStartDoneRef.current = true;
+      return undefined;
+    }
+    if (!handsFree || disabled || recording) return undefined;
+    const timer = window.setTimeout(() => {
+      if (autoStartDoneRef.current) return;
+      autoStartDoneRef.current = true;
+      startListening(true);
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [handsFree, disabled, isSpeaking, recording, startListening]);
 
   // Hands-free loop: automatically resume listening after assistant finishes speaking
   useEffect(() => {
@@ -377,10 +471,10 @@ export const VoiceOrb: React.FC<VoiceOrbProps> = ({
       </button>
       <span className="text-[11px] text-slate-400">
         {recording
-          ? "Đang nghe... Ngừng nói 1s để tự gửi"
+          ? "Đang nghe... Ngừng nói 1s sẽ tự trả lời"
           : isSpeaking
             ? "Đang nói... Chạm Orb để ngắt lời"
-            : "Chạm để nói trực tiếp"}
+            : "Chạm 1 lần để nói trực tiếp"}
       </span>
       {micError && <span className="text-[11px] text-rose-400 text-center">{micError}</span>}
     </div>

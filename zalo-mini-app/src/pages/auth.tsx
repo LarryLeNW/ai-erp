@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { getUserID } from "zmp-sdk/apis";
 import { Lock, ShieldCheck, UserCheck } from "lucide-react";
 import { linkErpAccount } from "../services/api";
+import { unlockSharedAudio } from "../services/audio";
 import type { AuthResponse } from "../types";
 
 interface AuthPageProps {
@@ -34,6 +35,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockSharedAudio();
     setError(null);
     setLoading(true);
     try {

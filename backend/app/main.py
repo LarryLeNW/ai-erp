@@ -134,6 +134,25 @@ async def speech_to_text(
     return {"text": text, "stt_ms": stt_ms}
 
 
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=500)
+
+
+@app.post("/api/speech/tts")
+async def text_to_speech(
+    req: TtsRequest,
+    _user: UserContext = Depends(get_current_user),
+) -> dict[str, object]:
+    """Synthesize Vietnamese voice audio via local Piper TTS (no LLM call)."""
+    audio_url, audio_b64, tts_ms, available = await synthesize_speech_with_bytes(req.text)
+    return {
+        "audio_url": audio_url,
+        "audio_base64": audio_b64,
+        "tts_ms": tts_ms,
+        "tts_available": available,
+    }
+
+
 @app.get("/api/tts/{audio_id}.mp3")
 def serve_tts_audio(audio_id: str) -> Response:
     """Serve synthesized TTS audio MP3 for stable playback in Zalo Mini App WebView."""

@@ -48,8 +48,36 @@ export const RichCard: React.FC<RichCardProps> = ({ cardType, cardData }) => {
   };
   const header = titleMap[cardType] || { label: "Dữ liệu ERP", icon: null };
 
+  const columnLabelMap: Record<string, string> = {
+    code: "Mã",
+    name: "Tên",
+    contact_name: "Người liên hệ",
+    phone: "Điện thoại",
+    email: "Email",
+    address: "Địa chỉ",
+    rating: "Đánh giá",
+    sku: "Mã SP",
+    product_name: "Sản phẩm",
+    warehouse_code: "Mã kho",
+    warehouse_name: "Tên kho",
+    lot_number: "Số lô",
+    quantity: "Tồn kho",
+    min_stock_level: "Định mức",
+    order_code: "Lệnh SX",
+    department: "Phòng ban",
+    planned_qty: "Kế hoạch",
+    completed_qty: "Hoàn thành",
+    status: "Trạng thái",
+    due_date: "Hạn giao",
+    selling_price: "Giá bán",
+    cost_price: "Giá vốn",
+    unit: "ĐVT",
+    category: "Nhóm",
+    updated_at: "Cập nhật",
+  };
+
   return (
-    <div className="mt-2.5 rounded-xl bg-slate-950/80 border border-slate-700/80 overflow-hidden text-xs">
+    <div className="rounded-xl bg-slate-950/80 border border-slate-700/80 overflow-hidden text-xs">
       <div className="px-3 py-2 bg-slate-900/90 border-b border-slate-800 flex items-center gap-1.5 font-semibold text-slate-200">
         {header.icon}
         <span>{header.label}</span>
@@ -60,8 +88,8 @@ export const RichCard: React.FC<RichCardProps> = ({ cardType, cardData }) => {
           <thead>
             <tr className="bg-slate-900/50 text-slate-400 border-b border-slate-800">
               {columns.map((col) => (
-                <th key={col} className="px-2.5 py-1.5 font-medium whitespace-nowrap">
-                  {col}
+                <th key={col} className="px-2.5 py-2 font-medium whitespace-nowrap">
+                  {columnLabelMap[col] || col}
                 </th>
               ))}
             </tr>

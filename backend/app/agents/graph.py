@@ -176,17 +176,55 @@ def _action_node(state: AgentState) -> AgentState:
 
 def _general_node(state: AgentState) -> AgentState:
     user = state["user"]
-    msg = (
+    masker = state["masker"]
+    llm_client = state["llm_client"]
+    fallback_msg = (
         f"Xin chào {user.full_name}. Tôi có thể giúp bạn tra cứu tồn kho, tiến độ sản xuất, "
         "hướng dẫn quy trình SOP hoặc chuẩn bị lệnh in tem mã vạch."
     )
-    return {
-        "response": AssistantResponse(
-            voice_summary=msg,
-            text_detail=msg,
-            ui_card_type="NONE",
-        )
-    }
+
+    chat_messages: list[dict[str, str]] = [
+        {
+            "role": "system",
+            "content": (
+                f"Bạn là trợ lý Robot 3D thân thiện, thông minh đang trò chuyện trực tiếp bằng giọng nói với {user.full_name} ({user.role}).\n"
+                "Hãy trả lời tự nhiên, hữu ích và ngắn gọn (1-3 câu tiếng Việt, không dùng markdown hay ký tự đặc biệt) cho mọi câu hỏi giao tiếp hoặc kiến thức chung.\n"
+                "Tuyệt đối không bịa đặt số liệu tồn kho, sản xuất hay dữ liệu ERP nội bộ nếu không có kết quả truy vấn."
+            ),
+        }
+    ]
+    for prev_msg in (state.get("messages") or [])[-6:]:
+        role = prev_msg.get("role", "user")
+        content = prev_msg.get("content", "")
+        if role in ("user", "assistant") and content:
+            chat_messages.append({"role": role, "content": masker.mask_text(content)})
+    chat_messages.append({"role": "user", "content": state["masked_query"]})
+
+    try:
+        res = llm_client.invoke(chat_messages, temperature=0.5)
+        raw_reply = (res.content or "").strip()
+        if raw_reply.startswith("{") and '"intent"' in raw_reply:
+            reply_text = fallback_msg
+        else:
+            reply_text = masker.unmask_text(raw_reply) or fallback_msg
+        return {
+            "response": AssistantResponse(
+                voice_summary=reply_text,
+                text_detail=reply_text,
+                ui_card_type="NONE",
+            ),
+            "llm_ms": state.get("llm_ms", 0) + res.latency_ms,
+            "model_used": res.model_used or state.get("model_used", ""),
+            "is_fallback": state.get("is_fallback", False) or res.is_fallback,
+        }
+    except Exception:
+        return {
+            "response": AssistantResponse(
+                voice_summary=fallback_msg,
+                text_detail=fallback_msg,
+                ui_card_type="NONE",
+            )
+        }
 
 
 def _save_memory_node(state: AgentState) -> AgentState:

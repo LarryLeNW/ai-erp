@@ -82,6 +82,24 @@ export async function sendChatVoice(
   return res.json();
 }
 
+export async function synthesizeTtsText(
+  token: string,
+  text: string,
+): Promise<{ audio_url: string | null; audio_base64: string | null; tts_available: boolean }> {
+  const res = await fetch(getApiUrl("/api/speech/tts"), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ text }),
+  });
+  if (!res.ok) {
+    return { audio_url: null, audio_base64: null, tts_available: false };
+  }
+  return res.json();
+}
+
 export async function confirmHitlAction(
   token: string,
   hitlActionId: string,
