@@ -450,18 +450,25 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
     <div className="h-screen flex flex-col bg-gradient-to-b from-slate-950 via-slate-900 to-slate-950 text-slate-100">
       {/* Header */}
       <header className="px-4 py-3 bg-slate-900/80 border-b border-slate-800 flex items-center justify-between">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-white">ERP 3D Voice Assistant</span>
-            <span
-              className={`inline-block w-2 h-2 rounded-full ${
-                wsConnected ? "bg-emerald-400" : "bg-amber-400"
-              }`}
-              title={wsConnected ? "Realtime WebSocket đã kết nối" : "Đang dùng HTTP dự phòng"}
-            />
-          </div>
-          <div className="text-[11px] text-slate-400">
-            {user.employee_code} • {user.role} • Kho: {user.allowed_warehouses.join(", ")}
+        <div className="flex items-center gap-2.5">
+          <img
+            src="/brand-logo.png"
+            alt="Logo"
+            className="w-8 h-8 rounded-lg object-contain bg-slate-950/80 p-0.5 border border-slate-700/80"
+          />
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="text-sm font-semibold text-white">ERP 3D Voice Assistant</span>
+              <span
+                className={`inline-block w-2 h-2 rounded-full ${
+                  wsConnected ? "bg-emerald-400" : "bg-amber-400"
+                }`}
+                title={wsConnected ? "Realtime WebSocket đã kết nối" : "Đang dùng HTTP dự phòng"}
+              />
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {user.employee_code} • {user.role} • Kho: {user.allowed_warehouses.join(", ")}
+            </div>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -506,6 +513,7 @@ export const HomePage: React.FC<HomePageProps> = ({ token, user, onLogout }) => 
             speechText={bubbleText}
             userSubtitle={liveTranscript || latestUserText}
             compact={false}
+            pointingRight={hasCardData}
             canReplay={Boolean(latestAssistantMsg.response)}
             onReplayToggle={() => {
               unlockAudio();

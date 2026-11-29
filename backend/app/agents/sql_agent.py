@@ -20,7 +20,7 @@ class SQLGenerationPlan(BaseModel):
 
 
 class FormattedTextOutput(BaseModel):
-    voice_summary: str = Field(..., description="1-2 câu tiếng Việt ngắn gọn, không markdown")
+    voice_summary: str = Field(..., description="Lời đọc tiếng Việt tự nhiên đọc đầy đủ tất cả các dòng dữ liệu, không markdown")
     text_detail: str = Field(..., description="Chi tiết dạng Markdown")
 
 
@@ -163,8 +163,8 @@ def run_sql_agent(
     masked_rows = masker.mask_rows(json_rows, mask_cost_fields=True)
 
     fmt_prompt = (
-        "Bạn là trợ lý ERP. Dựa CHÍNH XÁC vào dữ liệu JSON dưới đây (KHÔNG bịa thêm số liệu), "
-        "trả về JSON: {\"voice_summary\": \"tối đa 2 câu ngắn gọn đọc thành tiếng không markdown\", "
+        "Bạn là trợ lý ERP đang đọc báo cáo trực tiếp bằng giọng nói. Dựa CHÍNH XÁC vào dữ liệu JSON dưới đây (KHÔNG bịa thêm số liệu), "
+        "trả về JSON: {\"voice_summary\": \"đọc đầy đủ lần lượt từng dòng/mục có trong dữ liệu JSON (nêu đủ tên, mã, số lượng/kho hoặc thông tin liên hệ chính của từng mục, không bỏ sót dòng nào), viết liền mạch tự nhiên bằng tiếng Việt để đọc thành tiếng, tuyệt đối không dùng markdown\", "
         "\"text_detail\": \"tóm tắt Markdown rõ ràng\"}.\n"
         f"Dữ liệu: {json.dumps(masked_rows, ensure_ascii=False)}"
     )
