@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@keyframes orbPulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 24px rgba(56, 189, 248, 0.45);
+  }
+  50% {
+    transform: scale(1.08);
+    box-shadow: 0 0 42px rgba(168, 85, 247, 0.75);
+  }
+}
+
+.voice-orb-active {
+  animation: orbPulse 1.2s ease-in-out infinite;
+}

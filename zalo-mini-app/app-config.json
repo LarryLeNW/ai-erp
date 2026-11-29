@@ -1,0 +1,13 @@
+{
+  "app": {
+    "title": "ERP AI Assistant",
+    "headerTitle": "Trợ lý ERP",
+    "headerColor": "#0f172a",
+    "textColor": "white",
+    "statusBar": "transparent",
+    "actionBarHidden": true
+  },
+  "listCSS": [],
+  "listSyncJS": [],
+  "listAsyncJS": []
+}

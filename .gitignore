@@ -1,0 +1,28 @@
+# Environment & Secrets
+.env
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Audio temp files
+/tmp/
+*.mp3
+*.wav
+*.webm
+*.m4a
+
+# Node / Zalo Mini App
+node_modules/
+zalo-mini-app/dist/
+zalo-mini-app/www/
+
+# Docker volumes / local data
+postgres_data/
+qdrant_data/
+redis_data/
