@@ -17,9 +17,11 @@ from app.core.security import (
     LinkErpRequest,
     TokenResponse,
     UserContext,
+    WebLoginRequest,
     decode_access_token,
     get_current_user,
     link_zalo_to_erp,
+    login_web_erp,
 )
 from app.db.erp_replica import check_postgres_health
 from app.db.redis_client import check_redis_health
@@ -115,6 +117,12 @@ def health_check() -> dict[str, object]:
 async def auth_link_erp(req: LinkErpRequest) -> TokenResponse:
     """Link Zalo Mini App user ID with internal ERP employee account and issue JWT."""
     return await link_zalo_to_erp(req)
+
+
+@app.post("/api/auth/login", response_model=TokenResponse)
+def auth_web_login(req: WebLoginRequest) -> TokenResponse:
+    """Standalone Web login using ERP employee credentials without Zalo token."""
+    return login_web_erp(req)
 
 
 @app.get("/api/auth/me", response_model=UserContext)

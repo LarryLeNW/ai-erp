@@ -25,6 +25,11 @@ class LinkErpRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=128)
 
 
+class WebLoginRequest(BaseModel):
+    erp_employee_code: str = Field(..., min_length=1, max_length=32)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
 class UserContext(BaseModel):
     erp_user_id: int
     employee_code: str
@@ -133,27 +138,44 @@ def decode_access_token(token: str) -> UserContext:
         ) from exc
 
 
+def _fetch_authenticated_employee(cur: Any, erp_employee_code: str, password: str) -> dict[str, Any]:
+    """Validate ERP employee credentials and return the database row."""
+    cur.execute(
+        """
+        SELECT id, employee_code, full_name, password_hash, role, department, allowed_warehouses, is_active
+        FROM erp_employees
+        WHERE employee_code = %s
+        """,
+        (erp_employee_code.strip(),),
+    )
+    emp = cur.fetchone()
+    if not emp or not emp["is_active"] or not verify_password(password, emp["password_hash"]):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid ERP employee code or password",
+        )
+    return emp
+
+
+def _build_token_response(emp: dict[str, Any]) -> TokenResponse:
+    user = UserContext(
+        erp_user_id=emp["id"],
+        employee_code=emp["employee_code"],
+        full_name=emp["full_name"],
+        role=emp["role"],
+        department=emp["department"],
+        allowed_warehouses=list(emp["allowed_warehouses"] or []),
+    )
+    return TokenResponse(access_token=create_access_token(user), user=user)
+
+
 async def link_zalo_to_erp(req: LinkErpRequest) -> TokenResponse:
     """Authenticate ERP credentials, persist Zalo<->ERP mapping, and return JWT."""
     verified_zalo_id = await resolve_zalo_user_id(req.zalo_user_id, req.zalo_access_token)
 
     with get_rw_connection() as conn:
         with conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, employee_code, full_name, password_hash, role, department, allowed_warehouses, is_active
-                FROM erp_employees
-                WHERE employee_code = %s
-                """,
-                (req.erp_employee_code.strip(),),
-            )
-            emp = cur.fetchone()
-            if not emp or not emp["is_active"] or not verify_password(req.password, emp["password_hash"]):
-                raise HTTPException(
-                    status_code=status.HTTP_401_UNAUTHORIZED,
-                    detail="Invalid ERP employee code or password",
-                )
-
+            emp = _fetch_authenticated_employee(cur, req.erp_employee_code, req.password)
             cur.execute(
                 """
                 INSERT INTO users_mapping (zalo_user_id, erp_user_id, linked_at, last_login_at)
@@ -165,15 +187,15 @@ async def link_zalo_to_erp(req: LinkErpRequest) -> TokenResponse:
             )
         conn.commit()
 
-    user = UserContext(
-        erp_user_id=emp["id"],
-        employee_code=emp["employee_code"],
-        full_name=emp["full_name"],
-        role=emp["role"],
-        department=emp["department"],
-        allowed_warehouses=list(emp["allowed_warehouses"] or []),
-    )
-    return TokenResponse(access_token=create_access_token(user), user=user)
+    return _build_token_response(emp)
+
+
+def login_web_erp(req: WebLoginRequest) -> TokenResponse:
+    """Authenticate standalone Web ERP credentials without Zalo identity mapping."""
+    with get_rw_connection() as conn:
+        with conn.cursor() as cur:
+            emp = _fetch_authenticated_employee(cur, req.erp_employee_code, req.password)
+    return _build_token_response(emp)
 
 
 def get_current_user(

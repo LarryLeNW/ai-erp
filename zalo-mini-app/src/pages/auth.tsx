@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { getAccessToken, getUserID } from "zmp-sdk/apis";
-import { Lock, ShieldCheck, UserCheck } from "lucide-react";
-import { linkErpAccount } from "../services/api";
+import { Globe, Lock, ShieldCheck, UserCheck } from "lucide-react";
+import { linkErpAccount, loginWebErp } from "../services/api";
 import { unlockSharedAudio } from "../services/audio";
 import type { AuthResponse } from "../types";
 
@@ -10,12 +10,14 @@ interface AuthPageProps {
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
-  const [zaloUserId, setZaloUserId] = useState<string>("zmp_sim_user_01");
+  const [zaloUserId, setZaloUserId] = useState<string>("");
   const [zaloAccessToken, setZaloAccessToken] = useState<string>("");
   const [employeeCode, setEmployeeCode] = useState<string>("EMP002");
   const [password, setPassword] = useState<string>("Warehouse@123");
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+
+  const isZaloRuntime = Boolean(zaloUserId || zaloAccessToken);
 
   useEffect(() => {
     let mounted = true;
@@ -32,7 +34,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
           setZaloAccessToken(accessToken);
         }
       } catch {
-        // Browser / Simulator fallback when outside Zalo runtime
+        // Standalone Web browser fallback when outside Zalo runtime
       }
     })();
     return () => {
@@ -53,12 +55,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
           setZaloAccessToken(tokenToVerify);
         }
       }
-      const auth = await linkErpAccount({
-        zalo_user_id: zaloUserId,
-        zalo_access_token: tokenToVerify || undefined,
-        erp_employee_code: employeeCode.trim(),
-        password,
-      });
+      const auth =
+        zaloUserId || tokenToVerify
+          ? await linkErpAccount({
+              zalo_user_id: zaloUserId || undefined,
+              zalo_access_token: tokenToVerify || undefined,
+              erp_employee_code: employeeCode.trim(),
+              password,
+            })
+          : await loginWebErp({
+              erp_employee_code: employeeCode.trim(),
+              password,
+            });
       onSuccess(auth);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Đăng nhập thất bại");
@@ -75,14 +83,25 @@ export const AuthPage: React.FC<AuthPageProps> = ({ onSuccess }) => {
             <ShieldCheck className="w-6 h-6" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-white">Liên kết ERP Nội bộ</h1>
-            <p className="text-xs text-slate-400">Zalo Mini App • Không dùng Zalo OA</p>
+            <h1 className="text-lg font-semibold text-white">Đăng nhập ERP Nội bộ</h1>
+            <p className="text-xs text-slate-400">
+              {isZaloRuntime ? "Zalo Mini App • Liên kết tài khoản" : "Web App ERP • Trợ lý AI Giọng nói"}
+            </p>
           </div>
         </div>
 
         <div className="text-xs bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2 mb-4 text-slate-300 flex items-center gap-2">
-          <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span className="truncate">Zalo ID: {zaloUserId}</span>
+          {isZaloRuntime ? (
+            <>
+              <UserCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span className="truncate">Zalo ID: {zaloUserId || "Đã xác thực"}</span>
+            </>
+          ) : (
+            <>
+              <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+              <span className="truncate">Chế độ Web độc lập (không phụ thuộc Zalo)</span>
+            </>
+          )}
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4">

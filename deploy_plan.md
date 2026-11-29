@@ -2,7 +2,7 @@
 
 > **Phạm vi cấu hình đã chốt:**
 > - **Hạ tầng:** VPS Ubuntu (Docker + Docker Compose + Nginx Reverse Proxy HTTPS/WSS)
-> - **Xác thực:** Bật xác thực Zalo thật (`AUTH_VERIFY_ZALO_TOKEN=true`)
+> - **Frontend kép (Web độc lập + Zalo Mini App):** Docker service `web` (`127.0.0.1:3000`) chạy bản Web tại `/` không phụ thuộc Zalo (`POST /api/auth/login`); đồng thời giữ nguyên luồng Zalo Mini App (`POST /api/auth/link-erp`, `AUTH_VERIFY_ZALO_TOKEN=true`) nếu deploy lên Zalo Studio.
 > - **Dữ liệu & Máy in:** Tiếp tục dùng dữ liệu mock ([seed_mock_erp.sql](file:///C:/dev/ai-chat/backend/app/db/seed_mock_erp.sql)) & `PRINT_SERVER_MODE=MOCK`
 
 ---
@@ -133,13 +133,25 @@ server {
         proxy_read_timeout 3600s;
     }
 
-    location / {
+    location /api/ {
         proxy_pass http://127.0.0.1:8000;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 120s;
+    }
+
+    location /health {
+        proxy_pass http://127.0.0.1:8000/health;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
 ```

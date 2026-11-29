@@ -77,6 +77,18 @@ services:
       timeout: 5s
       retries: 10
 
+  web:
+    build:
+      context: ./zalo-mini-app
+      dockerfile: Dockerfile.web
+    container_name: erp_web
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
 volumes:
   postgres_data:
   qdrant_data:

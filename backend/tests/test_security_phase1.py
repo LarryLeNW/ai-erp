@@ -204,3 +204,31 @@ def test_zalo_token_verification_and_appsecret_proof(monkeypatch) -> None:
     expected_proof = hmac.new(b"test_secret_key", b"zalo_tok_abc", hashlib.sha256).hexdigest()
     assert call_kwargs["params"]["appsecret_proof"] == expected_proof
     assert call_kwargs["headers"]["access_token"] == "zalo_tok_abc"
+
+
+def test_web_login_works_with_zalo_verification_enabled(monkeypatch) -> None:
+    from app.core import security
+
+    monkeypatch.setattr(security.get_settings(), "auth_verify_zalo_token", True)
+    client = TestClient(app)
+
+    bad_resp = client.post(
+        "/api/auth/login",
+        json={"erp_employee_code": "EMP002", "password": "wrong-password"},
+    )
+    assert bad_resp.status_code == 401
+
+    ok_resp = client.post(
+        "/api/auth/login",
+        json={"erp_employee_code": "EMP002", "password": "Warehouse@123"},
+    )
+    assert ok_resp.status_code == 200
+    data = ok_resp.json()
+    assert data["user"]["employee_code"] == "EMP002"
+
+    me_resp = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {data['access_token']}"},
+    )
+    assert me_resp.status_code == 200
+    assert me_resp.json()["role"] == "WAREHOUSE"

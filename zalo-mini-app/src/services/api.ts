@@ -18,13 +18,8 @@ export function getWsUrl(pathWithQuery: string): string {
   return `${proto}//${window.location.host}${pathWithQuery}`;
 }
 
-export async function linkErpAccount(payload: {
-  zalo_user_id?: string;
-  zalo_access_token?: string;
-  erp_employee_code: string;
-  password: string;
-}): Promise<AuthResponse> {
-  const res = await fetch(getApiUrl("/api/auth/link-erp"), {
+async function postAuthJson(path: string, payload: Record<string, unknown>): Promise<AuthResponse> {
+  const res = await fetch(getApiUrl(path), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -34,6 +29,22 @@ export async function linkErpAccount(payload: {
     throw new Error(err.detail || "Đăng nhập ERP thất bại");
   }
   return res.json();
+}
+
+export function linkErpAccount(payload: {
+  zalo_user_id?: string;
+  zalo_access_token?: string;
+  erp_employee_code: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return postAuthJson("/api/auth/link-erp", payload);
+}
+
+export function loginWebErp(payload: {
+  erp_employee_code: string;
+  password: string;
+}): Promise<AuthResponse> {
+  return postAuthJson("/api/auth/login", payload);
 }
 
 export async function sendChatText(
